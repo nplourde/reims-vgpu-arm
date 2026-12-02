@@ -1909,6 +1909,40 @@ impl App {
                 ),
             ];
             fields.extend(place_fields());
+            // What the VM says it is, which its guest reports as the Mac's own (identity.rs). An
+            // empty serial number is the create's to draw, in the shape of Apple's; an empty model
+            // or chip is left to QEMU, whose answers the placeholders name. The edit form holds
+            // none of the three: what a VM says it is is what its guest's enrollment with Apple's
+            // services was made against, so changing it is `reims-ctl set --serial` and its
+            // friends, an act that names itself, and not a field a stray keystroke changes.
+            fields.extend([
+                Field::text(
+                    "serial",
+                    "Serial number",
+                    "",
+                    "What its guest reports as the Mac's own, and what Apple's services know it \
+                     by: two VMs that report one number are one Mac to them. Empty: reims-ctl \
+                     draws one of Apple's shape and keeps it; it never changes a VM's own number on \
+                     its own. Give a real Mac's number only where it is yours to give. No comma, at \
+                     most 31 bytes: QEMU's -global takes a comma as its own separator, so Mac15,3 \
+                     and the rest of Apple's identifiers cannot be named.",
+                )
+                .placeholder("one drawn for it"),
+                Field::text(
+                    "model",
+                    "Model",
+                    "",
+                    "What its guest reports as its model, at most 31 bytes and without a comma.",
+                )
+                .placeholder("QEMU's VM0001"),
+                Field::text(
+                    "soc_name",
+                    "SoC name",
+                    "",
+                    "What its guest's About This Mac shows for its chip, at most 31 bytes.",
+                )
+                .placeholder("QEMU's Apple M1 (Virtual)"),
+            ]);
             let form = Form::new("New arm64 VM", "create", fields);
             self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
             return;
@@ -2303,6 +2337,18 @@ impl App {
                 s.disk = Some(DiskSource::New {
                     size_mib: parse_size_mib(&f.text("disk_size")).context("disk size")?,
                 });
+                // What the form names goes into the settings; what it leaves empty does not, which
+                // is the create drawing a serial number for the VM and QEMU answering its model and
+                // its chip (`identity::qemu_globals`). A number with a comma or one over QEMU's 31
+                // bytes is refused before the IPSW is restored.
+                for (key, to) in [
+                    ("serial", &mut s.serial),
+                    ("model", &mut s.model),
+                    ("soc_name", &mut s.soc_name),
+                ] {
+                    let t = f.text(key);
+                    *to = (!t.is_empty()).then_some(t);
+                }
             }
         }
         if f.is_shown("graphics") {
@@ -3838,6 +3884,72 @@ mod tests {
         mac.ipsws_asked = true;
         press(&mut mac, [KeyCode::Char('n')]);
         assert_eq!(created(&mac).map(|c| c.0), Some(Profile::VmappleArm64));
+    }
+
+    /// The arm64 form's identity fields: what is typed goes into the VM's settings, and what is
+    /// left empty names nothing, which is the create drawing the VM a serial number of its own and
+    /// QEMU answering its model and its chip. An x86-64 form has none of them, whose Mac its
+    /// OpenCore image makes.
+    #[test]
+    fn the_arm64_form_names_the_identity_its_guest_reports() {
+        let _env = crate::testenv::Env::new("tui-identity");
+        let mut mac = App::with(Host {
+            os: Os::Mac,
+            arch: Arch::Aarch64,
+        });
+        mac.ipsws_asked = true;
+        press(&mut mac, [KeyCode::Char('n')]);
+        let opened = |app: &App| match &app.overlay {
+            Some(Overlay::Form(FormKind::Create(p), _)) => Some(*p),
+            _ => None,
+        };
+        assert_eq!(opened(&mac), Some(Profile::VmappleArm64));
+        assert!(
+            form(&mac).is_shown("serial"),
+            "the arm64 form names no serial number"
+        );
+        assert!(form(&mac).is_shown("model"));
+        assert!(form(&mac).is_shown("soc_name"));
+        // A name, so the spec names a VM; the identity fields are left empty.
+        press(&mut mac, "arm".chars().map(KeyCode::Char));
+        // The fields hold nothing: the settings will name no serial number, and the create draws
+        // one; the model and the chip reach no argument, so QEMU answers its own.
+        let spec = mac.spec_from(Profile::VmappleArm64, form(&mac)).unwrap();
+        assert_eq!(spec.name, "arm");
+        assert_eq!(spec.serial, None);
+        assert_eq!(spec.model, None);
+        assert_eq!(spec.soc_name, None);
+        // Down past the name field, the macOS choice, the disk size (the IPSW field is hidden for
+        // a current macOS), the storage directory, the cores and the memory, to the serial number;
+        // the number, the model and the chip typed are the VM's own.
+        press(
+            &mut mac,
+            std::iter::repeat_n(KeyCode::Down, 6)
+                .chain("Q9K317KT2AB".chars().map(KeyCode::Char))
+                .chain(std::iter::once(KeyCode::Down))
+                .chain("VM-ARM64".chars().map(KeyCode::Char))
+                .chain(std::iter::once(KeyCode::Down))
+                .chain("Apple M3 (Virtual)".chars().map(KeyCode::Char)),
+        );
+        let spec = mac.spec_from(Profile::VmappleArm64, form(&mac)).unwrap();
+        assert_eq!(spec.serial.as_deref(), Some("Q9K317KT2AB"));
+        assert_eq!(spec.model.as_deref(), Some("VM-ARM64"));
+        assert_eq!(spec.soc_name.as_deref(), Some("Apple M3 (Virtual)"));
+        // The x86-64 form has none of the three.
+        let mut x86 = App::with(Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        });
+        x86.macos_versions = Some(Ok(Vec::new()));
+        press(&mut x86, [KeyCode::Char('n'), KeyCode::Enter]);
+        let opened = |app: &App| match &app.overlay {
+            Some(Overlay::Form(FormKind::Create(p), _)) => Some(*p),
+            _ => None,
+        };
+        assert_eq!(opened(&x86), Some(Profile::Q35X86_64));
+        for key in ["serial", "model", "soc_name"] {
+            assert!(!form(&x86).is_shown(key), "the x86-64 form names {key}");
+        }
     }
 
     #[test]
