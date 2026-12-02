@@ -2837,15 +2837,18 @@ character, two alphanumerics, a year digit, two week digits and five
 alphanumerics, eleven in all — when it creates the VM, keeps it in
 `vm.toml`, and gives it to QEMU on `-global vmapple-cfg.serial=`; a model
 and a SoC name, which it leaves to QEMU unless the settings name them, go
-the same way (`crates/reims-ctl/src/identity.rs`). QEMU's own parse of the
-value applies: at most 31 bytes, no comma, and non-empty, and `check()`
-refuses what would not reach the field. Its `-global` takes a comma as the
-separator between its arguments, so an identifier with a comma — `Mac15,3`
-and `VirtualMac2,1` are Apple's own — reaches no guest this way, and what a
-VM can carry is comma-free; mBoot writes its `vmmac2,2` into the block
-itself rather than through QEMU's options, which is why a comma works
-there. `create --ipsw latest --serial C02XY1ZQAB --soc-name "Apple M3
-(Virtual)"` names them; `show` prints what a VM's settings hold.
+the same way (`crates/reims-ctl/src/identity.rs`). What would not reach
+those fields `reims-ctl` refuses itself, before a create restores an IPSW
+and before a start: a value over the 31 bytes QEMU's field holds, an empty
+one, and one with a comma or a control character, which QEMU's `-global`
+takes as its own argument syntax rather than as part of the value. So an
+identifier with a comma — `Mac15,3` and `VirtualMac2,1` are Apple's own —
+reaches no guest this way, and what a VM can carry is comma-free; mBoot
+writes its `vmmac2,2` into the block itself rather than through QEMU's
+options, which is why a comma works there.
+`create mac --ipsw latest --serial C02XY1ZQAB --soc-name "Apple M3
+(Virtual)"` names them at the create, `set --serial` and its friends give
+them to a VM made before, and `show` prints what a VM's settings hold.
 
 A serial number is what Apple's services know a Mac by, and what the guest
 reports of itself is its own record: two VMs that report one serial number
@@ -2858,6 +2861,13 @@ reported all along. The numbers `reims-ctl` draws are its own and no real
 Mac's; giving a VM a real Mac's serial number is a person's own choice, for
 a machine whose serial number it is theirs to give. The region code has no
 option in QEMU to set it, so it stays `D/A`.
+
+`firmware/ambrosia/check-boot.sh` boots the guest as `reims-ctl` starts it
+in this part too: what the VM's `vm.toml` names of the three goes to QEMU
+as `-global vmapple-cfg.<name>=`, and what it does not name reaches no
+argument. The boot does not yet check what the guest reports back, so what
+such a run shows is that QEMU takes the values and the guest boots with
+them.
 
 ### arm64 guests: the Neural Engine
 

@@ -95,7 +95,8 @@ pub fn new_serial() -> String {
 
 /// Whether a string reaches QEMU's `vmapple-cfg` field for it intact: at most
 /// [`FIELD_MAX`] bytes, no comma and no control character, which QEMU's `-global` takes as its own
-/// option syntax, and not empty, which would leave QEMU's default and not say so.
+/// option syntax, and not empty, which would report nothing where the guest reads a serial number
+/// or a name.
 pub fn check_text(what: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         bail!("its {what} is empty: name a value, or name none and take QEMU's default");
