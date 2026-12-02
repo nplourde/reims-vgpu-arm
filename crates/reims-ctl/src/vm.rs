@@ -541,6 +541,19 @@ pub struct Vmapple {
     /// Saved as text, `0x` and 16 hex digits: TOML's integers stop at 2^63, below many ECIDs.
     #[serde(with = "ecid")]
     pub ecid: u64,
+    /// The serial number its guest reports, as QEMU's `vmapple-cfg.serial`: a generated one for a
+    /// VM reims-ctl makes, and `None` for QEMU's own `1234`, which is what the guests of every VM
+    /// made before have. [`crate::identity`] says where the guest reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// The model string its guest reports, as QEMU's `vmapple-cfg.model`; `None` for QEMU's own
+    /// `VM0001`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The SoC name its guest's About This Mac shows, as QEMU's `vmapple-cfg.soc_name`; `None` for
+    /// QEMU's own `Apple M1 (Virtual)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soc_name: Option<String>,
 }
 
 /// An ECID in settings: written as `"0x…"`, and read from that, from decimal text, or from an
@@ -697,6 +710,19 @@ impl VmConfig {
                 bail!("{}: no [vmapple] settings", self.name)
             }
             _ => {}
+        }
+        // What the VM names of its identity reaches QEMU's field for it; a value written by hand
+        // that does not is said here, in the VM's own name, rather than as QEMU's error.
+        if let Some(a) = &self.vmapple {
+            for (name, value) in [
+                ("serial", &a.serial),
+                ("model", &a.model),
+                ("soc_name", &a.soc_name),
+            ] {
+                if let Some(v) = value.as_deref() {
+                    crate::identity::check_text(name, v).with_context(|| self.name.clone())?;
+                }
+            }
         }
         Ok(())
     }
@@ -1712,6 +1738,50 @@ pub(crate) mod tests {
         );
     }
 
+    /// An arm64 VM's identity: its settings write what they name and leave out what they do not,
+    /// and settings written before it was there read with none, which is QEMU's own identity for
+    /// that VM. [`crate::identity`] says what QEMU's defaults are.
+    #[test]
+    fn settings_that_name_no_identity_read_with_none() {
+        let old = "aux = \"aux.img\"\necid = \"0xc208f7eafebdc581\"\n";
+        let read: Vmapple = toml::from_str(old).unwrap();
+        assert_eq!(read.serial, None);
+        assert_eq!(read.model, None);
+        assert_eq!(read.soc_name, None);
+        assert_eq!(toml::to_string(&read).unwrap(), old);
+        let named: Vmapple = toml::from_str(
+            "aux = \"aux.img\"\necid = \"0x1\"\nserial = \"Q9K317KT2AB\"\n\
+             soc_name = \"Apple M3 (Virtual)\"\n",
+        )
+        .unwrap();
+        assert_eq!(named.serial.as_deref(), Some("Q9K317KT2AB"));
+        assert_eq!(named.soc_name.as_deref(), Some("Apple M3 (Virtual)"));
+        assert_eq!(named.model, None);
+    }
+
+    /// A hand-written identity that QEMU would refuse is refused by the VM's own check, in the
+    /// VM's name, before QEMU is started.
+    #[test]
+    fn an_identity_too_long_for_the_field_is_refused() {
+        let mut c = x86_64_config();
+        c.profile = Profile::VmappleArm64;
+        c.q35 = None;
+        let mut a = Vmapple {
+            aux: "aux.img".into(),
+            ecid: 0x1,
+            serial: None,
+            model: None,
+            soc_name: None,
+        };
+        c.vmapple = Some(a.clone());
+        assert!(c.check().is_ok());
+        a.serial = Some("12345678901234567890123456789012".into());
+        c.vmapple = Some(a);
+        let e = format!("{:#}", c.check().unwrap_err());
+        assert!(e.starts_with("t:"), "{e}");
+        assert!(e.contains("serial") && e.contains("31"), "{e}");
+    }
+
     /// An arm64 VM's ECID is saved as hex text, which TOML holds whole where its integers stop at
     /// 2^63, and read from that, decimal text, or the integer earlier settings hold.
     #[test]
@@ -1719,6 +1789,9 @@ pub(crate) mod tests {
         let a = Vmapple {
             aux: "aux.img".into(),
             ecid: 13_981_697_631_839_962_497,
+            serial: None,
+            model: None,
+            soc_name: None,
         };
         let text = toml::to_string(&a).unwrap();
         assert_eq!(text, "aux = \"aux.img\"\necid = \"0xc208f7eafebdc581\"\n");

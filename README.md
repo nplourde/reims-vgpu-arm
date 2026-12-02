@@ -142,11 +142,14 @@ yet, whichever GPU you have, so the guest encodes video in software there.
    ```
 
    Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
-   download is kept for your next VM. The VM's first boot makes macOS's Data volume and then
-   resets the VM, which won't start again until you finish it: stop it and run
-   `reims-restore finish-eacs` with the VM's folder. If it says the VM needs one more first boot,
-   start it, and after that boot stop it and finish again. Once it finishes, the next start goes
-   to Setup Assistant.
+   download is kept for your next VM. Each arm64 VM gets a serial number of its own at its create,
+   which its guest reports as the Mac's own; `--serial`, `--model` and `--soc-name` name that
+   number, its model and its chip instead (`set` gives them to a VM made before them), and
+   `reims-ctl show` prints what a VM's settings hold (docs/qemu.md, "arm64 guests: what the VM says
+   it is"). The VM's first boot makes macOS's Data volume and then resets the VM, which won't start
+   again until you finish it: stop it and run `reims-restore finish-eacs` with the VM's folder. If
+   it says the VM needs one more first boot, start it, and after that boot stop it and finish again.
+   Once it finishes, the next start goes to Setup Assistant.
 
 ### Day to day
 

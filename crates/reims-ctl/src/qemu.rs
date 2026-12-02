@@ -116,6 +116,7 @@
 //! gives a device the first free port, and one freed goes to the back of the line.
 
 use crate::host::{Host, Os, Profile};
+use crate::identity;
 use crate::vm::{DiskController, Graphics, Vm};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -571,6 +572,12 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         ]);
     }
     push(&["-smp", &c.cpus.to_string()]);
+    // What the VM tells its guest it is: its serial number, model and SoC name, which its firmware
+    // carries into the guest's device tree (identity.rs). A VM whose settings name none, which is
+    // every arm64 VM made before reims-ctl drew one a serial, gets no argument at all, so QEMU
+    // gives it its own identity and its guest keeps reporting what it reported before.
+    let globals = identity::qemu_globals(v)?;
+    push(&globals.iter().map(String::as_str).collect::<Vec<_>>());
     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
     let aux = optp(&vm.aux_trimmed());
     let disk = optp(&vm.disk());
@@ -900,6 +907,9 @@ pub(crate) mod tests {
         c.vmapple = Some(Vmapple {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
+            serial: Some("Q9K317KT2AB".into()),
+            model: None,
+            soc_name: Some("Apple M3 (Virtual)".into()),
         });
         // The command lines below are a VM's without audio; arm64_with_audio_has_virtio_sound
         // adds it.
@@ -927,6 +937,10 @@ pub(crate) mod tests {
         let rest = [
             "-smp",
             "4",
+            "-global",
+            "vmapple-cfg.serial=Q9K317KT2AB",
+            "-global",
+            "vmapple-cfg.soc_name=Apple M3 (Virtual)",
             "-bios",
             "/d/ambrosia/ambrosia-0.1.3.bin",
             "-drive",
@@ -964,7 +978,10 @@ pub(crate) mod tests {
             "-pidfile",
             "/vms/t/qemu.pid",
         ];
-        let ports = rest.iter().position(|x| *x == "-global").unwrap();
+        // The xHCI controller's ports, the four arguments after the `-global` that opens them:
+        // given only where the host is Linux. The identity's `-global` arguments come earlier, so
+        // this finds the pair by what it sets.
+        let ports = rest.iter().position(|x| *x == "qemu-xhci.p2=7").unwrap() - 1;
         ["-name", "t"]
             .iter()
             .chain(head)
@@ -994,6 +1011,32 @@ pub(crate) mod tests {
             true,
         );
         assert_eq!(unix_paths(&inv.args), want);
+    }
+
+    /// A VM whose settings name no identity, which is every arm64 VM made before reims-ctl drew
+    /// one a serial, gets no `vmapple-cfg` argument: QEMU keeps its own `1234`, `VM0001` and
+    /// `Apple M1 (Virtual)` for it, which is what its guest has always reported.
+    #[test]
+    fn a_vm_that_names_no_identity_gets_qemus_own() {
+        let mut vm = arm64_vm();
+        let a = vm.config.vmapple.as_mut().unwrap();
+        a.serial = None;
+        a.model = None;
+        a.soc_name = None;
+        for host in [
+            mac(),
+            linux(),
+            Host {
+                os: Os::Linux,
+                arch: Arch::Aarch64,
+            },
+        ] {
+            let args = invocation(&vm, &arm64_ctx(host)).unwrap().args;
+            assert!(
+                !args.iter().any(|x| x.contains("vmapple-cfg")),
+                "{host:?}: {args:?}"
+            );
+        }
     }
 
     /// An arm64 VM with audio on gets, under KVM, an x86-64 VM's two virtio sound devices on its

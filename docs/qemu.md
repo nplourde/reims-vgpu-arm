@@ -2803,6 +2803,62 @@ its blocks there as the pool grows.
   `accel/hvf/hvf-all.c:74:do_hv_vm_protect: assertion failed:
   (!(size & ~page_mask))`.
 
+### arm64 guests: what the VM says it is
+
+The `vmapple` machine hands its guest a copy of the iPSW's system
+configuration block, and macOS reads that as the Mac's own. Its strings sit
+at fixed offsets of the block, each 32 bytes: the serial number at 0x500,
+the region code at 0x520, the model at 0x540 and the SoC name at 0x584
+(**read**, from `hw/vmapple/cfg.c` at the pin, which is also how mBoot's
+`avp/fw/qemu` lays the same fields out). QEMU writes `1234`, `D/A`,
+`VM0001` and `Apple M1 (Virtual)` there, and its own random value at 0x38;
+it takes the ECID at 0x18 from `-machine uuid=`, which `reims-ctl` gives
+from the settings, and it writes the block's MACs from its `mac_en0` and
+friends, which its machine sets from no option at all, so the Ethernet
+address the guest sees is the virtio-net card's own, which `reims-ctl`
+gives each VM on QEMU's `52:54:00:` prefix (`crates/reims-ctl/src/vm.rs`,
+`random_mac`). The machine builds no console, so these four strings and the
+ECID are the whole of what the guest is told about the hardware beyond its
+device tree.
+
+Ambrosia 0.1.3 reads them in its `cfg` stage, by those offsets
+(**read**, `crates/firmware/src/main.rs` of Ambrosia's 0.1.3), and puts
+them where the guest's own firmware looks: serial number, model and region
+code into `/chosen`'s `syscfg-v2-data` table as `SrNm`, `Mod#` and `Regn`,
+and the SoC name into `/product`'s `product-soc-name`. The device tree's
+flagged properties, written `syscfg/<key>/<size>,<padding>/<size>` in
+Apple's flattened template, are filled from that table, so the `/product`
+node of the tree the kernel reads carries the serial number and the model
+the block named, at the sizes the template asks for (**read**,
+`crates/ambrosia/src/tree.rs`).
+
+`reims-ctl` draws each arm64 VM a serial number of Apple's shape — a factory
+character, two alphanumerics, a year digit, two week digits and five
+alphanumerics, eleven in all — when it creates the VM, keeps it in
+`vm.toml`, and gives it to QEMU on `-global vmapple-cfg.serial=`; a model
+and a SoC name, which it leaves to QEMU unless the settings name them, go
+the same way (`crates/reims-ctl/src/identity.rs`). QEMU's own parse of the
+value applies: at most 31 bytes, no comma, and non-empty, and `check()`
+refuses what would not reach the field. Its `-global` takes a comma as the
+separator between its arguments, so an identifier with a comma — `Mac15,3`
+and `VirtualMac2,1` are Apple's own — reaches no guest this way, and what a
+VM can carry is comma-free; mBoot writes its `vmmac2,2` into the block
+itself rather than through QEMU's options, which is why a comma works
+there. `create --ipsw latest --serial C02XY1ZQAB --soc-name "Apple M3
+(Virtual)"` names them; `show` prints what a VM's settings hold.
+
+A serial number is what Apple's services know a Mac by, and what the guest
+reports of itself is its own record: two VMs that report one serial number
+are one Mac to those services, and re-drawing a VM's serial number moves
+its guest's enrollment. So `reims-ctl` draws one once, at the create, and
+never re-draws it or sets it for a VM that has none: a VM whose settings
+name no identity, which is every arm64 VM made before, gets no `-global`
+argument at all and keeps QEMU's values, which is what its guest has
+reported all along. The numbers `reims-ctl` draws are its own and no real
+Mac's; giving a VM a real Mac's serial number is a person's own choice, for
+a machine whose serial number it is theirs to give. The region code has no
+option in QEMU to set it, so it stays `D/A`.
+
 ### arm64 guests: the Neural Engine
 
 `vmapple` gives a guest no Neural Engine. Virtualization.framework gives

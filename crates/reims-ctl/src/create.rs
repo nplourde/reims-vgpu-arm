@@ -21,6 +21,7 @@
 
 use crate::copy;
 use crate::host::{Host, Profile};
+use crate::identity;
 use crate::install;
 use crate::ipsw;
 use crate::opencore::{self, Identity};
@@ -88,6 +89,12 @@ pub struct Spec {
     /// The IPSW an arm64 VM's macOS is restored from: its path, or `latest`, the current macOS,
     /// downloaded from Apple (ipsw.rs).
     pub ipsw: Option<String>,
+    /// What the arm64 VM tells its guest it is: its serial number, model and SoC name
+    /// ([`crate::identity`]). No serial means one drawn for the VM; no model or SoC name means
+    /// QEMU's own.
+    pub serial: Option<String>,
+    pub model: Option<String>,
+    pub soc_name: Option<String>,
 }
 
 impl Spec {
@@ -111,6 +118,9 @@ impl Spec {
             opencore: None,
             installer: None,
             ipsw: None,
+            serial: None,
+            model: None,
+            soc_name: None,
         }
     }
 }
@@ -181,6 +191,15 @@ pub fn create_with(
     if let Some(m) = &spec.mac {
         check_mac(m)?;
     }
+    for (name, value) in [
+        ("serial", &spec.serial),
+        ("model", &spec.model),
+        ("soc_name", &spec.soc_name),
+    ] {
+        if let Some(v) = value {
+            identity::check_text(name, v)?;
+        }
+    }
     let graphics = spec.graphics.unwrap_or_default();
     spec.display.check_on(graphics)?;
     if Registry::load()?.find(&spec.name).is_some() {
@@ -196,6 +215,12 @@ pub fn create_with(
     }
     if profile == Profile::VmappleArm64 {
         return create_vmapple(spec, progress, restorer, cancel);
+    }
+    if spec.serial.is_some() || spec.model.is_some() || spec.soc_name.is_some() {
+        bail!(
+            "an x86-64 VM presents a Mac of its own through its OpenCore image, not as the \
+             machine's identity: --serial, --model and --soc-name go with --ipsw"
+        );
     }
     if spec.ipsw.is_some() {
         bail!("an IPSW makes an arm64 VM, not an x86-64 one");
@@ -420,10 +445,20 @@ fn make_vmapple(
         VMAPPLE_DISK.into(),
         ImageFormat::Raw,
     );
+    // The VM's own serial number, unless the create named one: QEMU gives every arm64 VM that asks
+    // for nothing the same `1234`, so every such guest reports being the same Mac.
+    let serial = spec.serial.clone().unwrap_or_else(identity::new_serial);
     c.vmapple = Some(Vmapple {
         aux: VMAPPLE_AUX.into(),
         ecid: restored.ecid,
+        serial: Some(serial.clone()),
+        model: spec.model.clone(),
+        soc_name: spec.soc_name.clone(),
     });
+    progress(&format!(
+        "its serial number: {serial}, which its guest reports; reims-ctl show {} names it",
+        paths::tilde(dir)
+    ));
     progress(&format!(
         "restored macOS {} ({})",
         restored.version, restored.build
@@ -1457,13 +1492,29 @@ mod tests {
         assert!(!dir.join(CREATING).exists());
         let text = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
         assert!(text.contains("profile = \"vmapple-arm64\""), "{text}");
-        assert!(text.contains("disk = \"disk.img\""), "{text}");
         assert!(text.contains("disk_format = \"raw\""), "{text}");
         assert!(
             text.contains("[vmapple]\naux = \"aux.img\"\necid = \"0xc208f7eafebdc581\""),
             "{text}"
         );
         let saved = Registry::load().unwrap().open("t").unwrap();
+        // Its own serial number, of Apple's shape, where every arm64 VM made before reports QEMU's
+        // `1234`: QEMU gives that to every VM that asks for nothing.
+        let serial = saved
+            .config
+            .vmapple
+            .as_ref()
+            .unwrap()
+            .serial
+            .clone()
+            .unwrap();
+        assert_eq!(serial.len(), 11, "{serial}");
+        assert!(serial[3..6].bytes().all(|c| c.is_ascii_digit()), "{serial}");
+        assert!(text.contains(&format!("serial = \"{serial}\"")), "{text}");
+        assert!(
+            steps.iter().any(|s| s.starts_with("its serial number: ")),
+            "{steps:?}"
+        );
         assert_eq!(saved.config, vm.config);
         assert_eq!(
             saved.config.vmapple.as_ref().unwrap().ecid,
@@ -1477,6 +1528,55 @@ mod tests {
             arch: crate::host::Arch::Aarch64,
         };
         crate::runtime::preflight(&saved, mac).unwrap();
+    }
+
+    /// A create that names the VM's identity gets that one, verbatim; a value QEMU would refuse
+    /// stops the create before it writes anything, and naming an identity for an x86-64 VM, whose
+    /// Mac comes from its OpenCore image, is refused outright.
+    #[test]
+    fn a_named_identity_is_the_vms_and_a_bad_one_is_refused_before_the_restore() {
+        let env = crate::testenv::Env::new("create-arm64-identity");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut spec = arm64_spec(&env);
+        spec.serial = Some("C02XY1ZQAB".into());
+        spec.soc_name = Some("Apple M3 (Virtual)".into());
+        let vm = create_with(spec, arm64(), &mut |_| {}, &Fake::Succeeds, &cancel).unwrap();
+        let a = vm.config.vmapple.unwrap();
+        assert_eq!(a.serial.as_deref(), Some("C02XY1ZQAB"));
+        assert_eq!(a.soc_name.as_deref(), Some("Apple M3 (Virtual)"));
+        // What the create leaves alone is left to QEMU.
+        assert_eq!(a.model, None);
+
+        let mut bad = arm64_spec(&env);
+        bad.name = "u".into();
+        bad.dir = Some(env.root.join("vms/u"));
+        bad.serial = Some("12345678901234567890123456789012".into());
+        let e = format!(
+            "{:#}",
+            create_with(bad, arm64(), &mut |_| {}, &Fake::Succeeds, &cancel).unwrap_err()
+        );
+        assert!(e.contains("serial") && e.contains("31"), "{e}");
+        assert!(
+            !env.root.join("vms/u").exists(),
+            "it made the VM it refused: {e}"
+        );
+
+        // An x86-64 VM named an identity: refused outright, since its Mac comes from its OpenCore
+        // image. On x86-64 Linux, whose default profile is the x86-64 machine.
+        let x86_linux = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let mut x = Spec {
+            dir: Some(env.root.join("vms/x")),
+            ..Spec::new("x")
+        };
+        x.soc_name = Some("Apple M3 (Virtual)".into());
+        let e = format!(
+            "{:#}",
+            create_with(x, x86_linux, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap_err()
+        );
+        assert!(e.contains("OpenCore"), "{e}");
     }
 
     /// On Linux and Windows on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one,

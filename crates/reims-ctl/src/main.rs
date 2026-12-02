@@ -12,6 +12,7 @@ mod downloads;
 mod form;
 mod gpu;
 mod host;
+mod identity;
 mod install;
 mod ipsw;
 mod logs;

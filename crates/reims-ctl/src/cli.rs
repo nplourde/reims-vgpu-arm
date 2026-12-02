@@ -3,7 +3,9 @@
 use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::host::{Host, Profile};
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
-use crate::{gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
+use crate::{
+    gpu, identity, install, logs, opencore, paths, qemu, reims_util, runtime, update, view,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
@@ -505,6 +507,21 @@ pub struct CreateArgs {
     /// and then `reims-restore finish-eacs DIR`
     #[arg(long, value_name = "latest|PATH", conflicts_with_all = ["macos", "installer", "disk", "opencore"])]
     pub ipsw: Option<String>,
+    /// The arm64 VM's serial number, which its guest reports as the machine's own (default: one
+    /// drawn for it, in the shape of Apple's serial numbers). A Mac's serial number is what
+    /// Apple's services know it by, so two VMs that report one are one Mac to them; the serial
+    /// this gives is no real Mac's
+    #[arg(long, value_name = "SERIAL")]
+    pub serial: Option<String>,
+    /// The arm64 VM's model string, which its guest reports (default: QEMU's `VM0001`). QEMU's
+    /// `-global` takes a comma as a separator, so an identifier with one — `Mac15,3` and the rest
+    /// of Apple's — cannot be given
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// The arm64 VM's SoC name, which its guest's About This Mac shows (default: QEMU's `Apple
+    /// M1 (Virtual)`)
+    #[arg(long, value_name = "NAME")]
+    pub soc_name: Option<String>,
     /// An OpenCore image of your own to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it
     /// (default: a new one made for the VM, with OVMF, presenting the Mac of the image beside
     /// --disk, opencore.qcow2, where there is one and --disk is no copy of the disk of a VM
@@ -606,6 +623,21 @@ pub struct SetArgs {
     /// The network card's MAC, such as 52:54:00:12:34:56
     #[arg(long)]
     pub mac: Option<String>,
+    /// The arm64 VM's serial number, which its guest reports as the machine's own. A VM made
+    /// before reims-ctl drew one gets one this way, without restoring its IPSW again; what its
+    /// guest reports from then on is what it reports, which moves its enrollment with Apple's
+    /// services
+    #[arg(long, value_name = "SERIAL")]
+    pub serial: Option<String>,
+    /// The arm64 VM's model string, which its guest reports (default: QEMU's `VM0001`). QEMU's
+    /// `-global` takes a comma as a separator, so an identifier with one — `Mac15,3` and the rest
+    /// of Apple's — cannot be given
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// The arm64 VM's SoC name, which its guest's About This Mac shows (default: QEMU's `Apple
+    /// M1 (Virtual)`)
+    #[arg(long, value_name = "NAME")]
+    pub soc_name: Option<String>,
     /// Seconds stop waits for the guest to shut down before it powers the VM off; 0 for no
     /// limit: stop waits until the guest shuts down, and only stop --force powers it off
     #[arg(long)]
@@ -972,6 +1004,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         }
     });
     s.mac = a.mac.clone();
+    s.serial = a.serial.clone();
+    s.model = a.model.clone();
+    s.soc_name = a.soc_name.clone();
     s.graphics = a.graphics.as_deref().map(vm::Graphics::parse).transpose()?;
     if let Some(n) = a.displays {
         s.display.count = n;
@@ -1179,6 +1214,17 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
     if let Some(a) = &c.vmapple {
         add("aux", paths::tilde(&vm.path(&a.aux)));
         add("ecid", format!("{:#018x}", a.ecid));
+        // What the VM tells its guest it is, where it says more than QEMU does by default
+        // (identity.rs).
+        if let Some(s) = &a.serial {
+            add("serial", s.clone());
+        }
+        if let Some(m) = &a.model {
+            add("model", m.clone());
+        }
+        if let Some(s) = &a.soc_name {
+            add("soc name", s.clone());
+        }
     }
     let graphics = c.graphics();
     match graphics {
@@ -1454,6 +1500,39 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     }
     if let Some(m) = &a.mac {
         c.network.mac = m.clone();
+    }
+    // What an arm64 VM says it is, which its guest reports: its serial number, model and SoC name
+    // (identity.rs). An x86-64 VM has none of this to name, and what an arm64 VM says from a set
+    // like this is what its guest reports from then on, which moves its enrollment with Apple's
+    // services, so it is never done on its own.
+    if a.serial.is_some() || a.model.is_some() || a.soc_name.is_some() {
+        let id = c.vmapple.as_mut().with_context(|| {
+            format!(
+                "{}: --serial, --model and --soc-name are for arm64 VMs, whose guests report \
+                 them; this VM has no identity of its own to name",
+                c.name
+            )
+        })?;
+        // QEMU's own limit first, so a value it would refuse is refused here rather than at the
+        // start.
+        for (given, name) in [
+            (a.serial.as_deref(), "serial"),
+            (a.model.as_deref(), "model"),
+            (a.soc_name.as_deref(), "soc_name"),
+        ] {
+            if let Some(value) = given {
+                identity::check_text(name, value)?;
+            }
+        }
+        if let Some(s) = &a.serial {
+            id.serial = Some(s.clone());
+        }
+        if let Some(m) = &a.model {
+            id.model = Some(m.clone());
+        }
+        if let Some(s) = &a.soc_name {
+            id.soc_name = Some(s.clone());
+        }
     }
     if let Some(t) = a.stop_timeout {
         c.stop_timeout_secs = t;
@@ -2468,6 +2547,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count(), 1);
+    }
+
+    /// An arm64 VM's settings, as reims-ctl wrote them before it drew a VM a serial number: its
+    /// identity is what QEMU says it is.
+    fn arm64_config() -> String {
+        r#"
+        name = "t"
+        profile = "vmapple-arm64"
+        cpus = 2
+        memory_mib = 4096
+        disk = "disk.img"
+        disk_format = "raw"
+
+        [vmapple]
+        aux = "aux.img"
+        ecid = "0x9e35f01edc0c5536"
+        "#
+        .to_string()
+    }
+
+    /// `set --serial` names the identity an arm64 VM's guest reports, which is how a VM made
+    /// before reims-ctl drew one gets a serial of its own without restoring its IPSW again. What
+    /// QEMU would refuse is refused here, and saved nothing; an x86-64 VM, whose Mac comes from its
+    /// OpenCore image, is refused the flags.
+    #[test]
+    fn set_names_an_arm64_vm_s_identity() {
+        let env = Env::new("set-identity");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &arm64_config());
+        let id = || Vm::load(&dir).unwrap().config.vmapple.unwrap();
+        let host = Host::current();
+        set(
+            set_args(&[
+                "reims-ctl",
+                "set",
+                "t",
+                "--serial",
+                "Q9K317KT2AB",
+                "--soc-name",
+                "Apple M3 (Virtual)",
+            ]),
+            host,
+        )
+        .unwrap();
+        let a = id();
+        assert_eq!(a.serial.as_deref(), Some("Q9K317KT2AB"));
+        assert_eq!(a.soc_name.as_deref(), Some("Apple M3 (Virtual)"));
+        // What the set did not name stays QEMU's to answer, and its ECID is untouched.
+        assert_eq!(a.model, None);
+        assert_eq!(a.ecid, 0x9e35_f01e_dc0c_5536);
+        // A value QEMU's -global would refuse — empty, over its 31 bytes, a comma — is refused
+        // here, and nothing is saved.
+        for bad in ["", "12345678901234567890123456789012", "Mac15,3"] {
+            let e = set(set_args(&["reims-ctl", "set", "t", "--model", bad]), host);
+            let e = format!("{:#}", e.unwrap_err());
+            assert!(e.contains("model"), "{bad}: {e}");
+        }
+        assert_eq!(id().model, None, "a refused set saved a value");
+        // An x86-64 VM has no identity of its own to name.
+        let x = env.root.join("vms/x");
+        register("x", &x, &config(""));
+        let e = set(
+            set_args(&["reims-ctl", "set", "x", "--serial", "C02XY1ZQAB"]),
+            host,
+        );
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(e.contains("arm64 VMs"), "{e}");
+        assert!(
+            Vm::load(&x)
+                .unwrap()
+                .config
+                .q35
+                .unwrap()
+                .opencore
+                .ends_with("opencore.qcow2")
+        );
     }
 
     /// `set --capture false` turns a VM's capture input off, and its summary says so;

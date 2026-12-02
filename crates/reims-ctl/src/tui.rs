@@ -4412,6 +4412,9 @@ mod tests {
         c.vmapple = Some(crate::vm::Vmapple {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
+            serial: None,
+            model: None,
+            soc_name: None,
         });
         let mut app = test_app(vec![row, arm]);
         let focus = |app: &mut App, key: &str| {
