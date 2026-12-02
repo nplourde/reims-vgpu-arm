@@ -2872,6 +2872,20 @@ argument. The boot does not yet check what the guest reports back, so what
 such a run shows is that QEMU takes the values and the guest boots with
 them.
 
+**Unmeasured**: no arm64 guest has been booted with these arguments, so
+everything above is read from code and measured nowhere — that QEMU writes
+what the `-global` arguments name at those offsets, that Ambrosia carries
+them into `/chosen` and `/product`, and that macOS then reports them as its
+own Mac. The run that closes it is `firmware/ambrosia/check-boot.sh` on an
+arm64 host, HVF on a Mac or KVM on arm64 Linux, of a VM whose `vm.toml`
+names an identity, reading the guest back after the desktop: its serial
+number in `system_profiler SPHardwareDataType`, its model in `sysctl
+hw.model`, and its SoC name as `/product`'s `product-soc-name` in
+`ioreg -p IODeviceTree -l`. What is known of the identity is only that
+`reims-ctl` refuses a value that could not reach QEMU's field intact. No
+arm64 host was reachable when this part merged, which merged with that run
+open and takes its findings fixed forward.
+
 ### arm64 guests: the Neural Engine
 
 `vmapple` gives a guest no Neural Engine. Virtualization.framework gives
