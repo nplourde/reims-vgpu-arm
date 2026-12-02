@@ -9,7 +9,10 @@
 #            and vm.toml, whose ecid is the guest's ECID unless -e gives it. It is never booted
 #            or written: the boot runs on clones of its disks made in OUT, by cp -c on APFS or
 #            cp --reflink=always on Linux, and removed at the end. Where neither works the script
-#            stops.
+#            stops. Its serial, model and soc_name, which reims-ctl gives an arm64 VM and which its
+#            guest reports as the Mac's own, go to QEMU as -global vmapple-cfg.<name>= (the crate's
+#            identity.rs); what the settings do not name is QEMU's to answer, as it is for a VM made
+#            before.
 #   -f FILE  Ambrosia's image: target/ambrosia.bin after its `make`, or a release's ambrosia.bin
 #   -q FILE  our QEMU's qemu-system-aarch64 with reims-graphics-pci (docs/qemu.md, "arm64 guests:
 #            the device on Ambrosia"); default $QEMU
@@ -219,6 +222,15 @@ if [[ -z $ecid ]]; then
   ecid=$(sed -n 's/^ecid *= *"\{0,1\}\([0-9a-fA-Fx]*\)"\{0,1\} *$/\1/p' "$vm/vm.toml" 2> /dev/null | head -1)
   [[ -n $ecid ]] || die "no ECID: $vm/vm.toml has no ecid; give it with -e"
 fi
+# What the VM says it is, which its guest reports as the Mac's own: the serial number, model and
+# SoC name reims-ctl keeps in its settings (crates/reims-ctl/src/identity.rs). A VM made before
+# reims-ctl drew one a serial has none of these lines, and this boot reports what QEMU answers for
+# a VM that asks for nothing, which is what that VM's guest has shown all along.
+idargs=()
+for f in serial model soc_name; do
+  v=$(sed -n "s/^$f *= *\"\(.*\)\" *$/\1/p" "$vm/vm.toml" 2> /dev/null | head -1)
+  if [[ -n $v ]]; then idargs+=("-global" "vmapple-cfg.$f=$v"); fi
+done
 python3 -I -c 'import socket, sys; s = socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2> /dev/null ||
   die "port $port is in use: give another with -p"
 if [[ -z $out ]]; then
@@ -360,7 +372,7 @@ fi
 
 t0=$(now)
 REIMS_VGPU_WINDOW=0 REIMS_VGPU_LOG=info,reims_vgpu::graphics::shown=debug "$qemu" "${accel[@]}" \
-  -M "vmapple,uuid=$ecid$machine" "${mem[@]}" -smp 4 -bios "$firmware" \
+  -M "vmapple,uuid=$ecid$machine" "${mem[@]}" -smp 4 ${idargs[@]+"${idargs[@]}"} -bios "$firmware" \
   -drive "file=$clone/aux.img.trimmed,if=pflash,format=raw" \
   -drive "file=$clone/disk.img,if=pflash,format=raw" \
   -drive "file=$clone/aux.img.trimmed,if=none,id=aux,format=raw" \
