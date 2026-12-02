@@ -2824,8 +2824,11 @@ device tree.
 Ambrosia 0.1.3 reads them in its `cfg` stage, by those offsets
 (**read**, `crates/firmware/src/main.rs` of Ambrosia's 0.1.3), and puts
 them where the guest's own firmware looks: serial number, model and region
-code into `/chosen`'s `syscfg-v2-data` table as `SrNm`, `Mod#` and `Regn`,
-and the SoC name into `/product`'s `product-soc-name`. The device tree's
+code into `/chosen`'s `syscfg-v2-data` table as `SrNm`, `Mod#` and `Regn` —
+an `SCfg` header, one `CNTB` record per key, and then each value in a slot
+of 32 bytes, which is where the 31 bytes stop being only QEMU's cap and
+become all the guest can be told: Ambrosia cuts whatever runs longer — and
+the SoC name into `/product`'s `product-soc-name`. The device tree's
 flagged properties, written `syscfg/<key>/<size>,<padding>/<size>` in
 Apple's flattened template, are filled from that table, so the `/product`
 node of the tree the kernel reads carries the serial number and the model

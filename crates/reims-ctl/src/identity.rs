@@ -41,8 +41,11 @@
 //! What Ambrosia 0.1.3 makes of the block (**read** from its `crates/firmware/src/main.rs` and
 //! `crates/ambrosia/src/tree.rs`): it reads the ECID, the seed and those four strings, puts the
 //! serial, the model and the region into the guest's system configuration, `/chosen/syscfg-v2-data`
-//! as `SrNm`, `Mod#` and `Regn`, fills every device-tree property its template flags as
-//! `syscfg/SrNm` and the like from that, and gives `/product` the SoC name as `product-soc-name`.
+//! as `SrNm`, `Mod#` and `Regn` — an `SCfg` header, one `CNTB` record per key, then each value in a
+//! slot of 32 bytes, which is where 31 bytes stops being only what QEMU accepts and becomes all the
+//! guest can be told: Ambrosia cuts whatever is longer. It fills every device-tree property its
+//! template flags as `syscfg/SrNm` and the like from that, and gives `/product` the SoC name as
+//! `product-soc-name`.
 
 use crate::vm::Vmapple;
 use anyhow::{Result, bail};
